@@ -7,6 +7,7 @@ python -m sequoia_x.reporting.simulation daemon --send
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -97,10 +98,20 @@ class Simulation:
                 with book.connect() as conn:
                     signals = conn.execute("SELECT symbol,execution_date,state FROM orders WHERE market=? AND signal_date=? ORDER BY symbol",
                                            (code, as_of)).fetchall()
+                    account['orders'] = {r[0]: r[1] for r in conn.execute(
+                        "SELECT state,COUNT(*) FROM orders WHERE market=? GROUP BY state", (code,))}
+                state_names = {'filled': '已模拟成交', 'pending': '待成交',
+                               'expired': '历史过期', 'unfilled': '未成交'}
+                order_text = '，'.join(f"{state_names.get(state, state)} {count} 笔"
+                                      for state, count in sorted(account['orders'].items())) or '暂无订单'
                 note = (f"**{label}｜仅模拟**\n当日信号 {len(signals)} 笔，每只100股，下个交易日开盘模拟成交。\n"
-                        f"累计订单：{json.dumps(account['orders'], ensure_ascii=False)}；"
-                        f"累计虚拟投入 {account['contributed']} {'CNY' if code=='A' else 'USD'}。\n"
-                        f"滑点{book.slippage*10000}bp，手续费{book.fee}/笔；不含股息税费；同日去重，持有不卖。")
+                        f"累计订单：{order_text}；"
+                        f"累计虚拟投入 {Decimal(account['contributed']):,.2f} {'CNY' if code=='A' else 'USD'}。\n"
+                        f"滑点{book.slippage*10000:g}bp，手续费{book.fee:g}/笔；不含股息税费；同日去重，持有不卖。")
+                if account['orders'].get('expired'):
+                    note += '\n历史过期订单因错过预计成交日而保留，不追溯补买；累计数量不代表今日新增异常。'
+                if account['errors']:
+                    note += f"\n本次结算取数异常 {len(account['errors'])} 项，相关价格或成交待核验，详情见模拟账本报告。"
                 if identity == "technical":
                     note += "\n依据量价确认信号；估值待核验不阻止登记，不代表基本面估值通过。"
                 else:
