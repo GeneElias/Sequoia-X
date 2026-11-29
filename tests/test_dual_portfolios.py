@@ -172,6 +172,11 @@ def test_daily_retry_and_weekly_review_keep_both_books_independent(tmp_path, mon
     sim = Simulation(tmp_path)
     first = sim.daily("US", datetime(2026, 10, 23, 22, tzinfo=timezone.utc))
     assert first["daily"][0]["new_orders_by_portfolio"] == {"strict_value": 0, "technical": 1}
+    snapshot = json.loads((tmp_path / 'paper/daily/2026-10-23-US/paper.json').read_text())
+    assert snapshot['portfolios']['technical']['orders'] == {'pending': 1}
+    daily_text = (tmp_path / 'paper/daily/2026-10-23-US/report.md').read_text()
+    assert '待成交 1 笔' in daily_text
+    assert '累计虚拟投入 0.00 USD' in daily_text
     again = sim.daily("US", datetime(2026, 10, 23, 22, tzinfo=timezone.utc))
     assert again["daily"][0]["new_orders_by_portfolio"] == {"strict_value": 0, "technical": 0}
     current[0] = "2026-10-26"
