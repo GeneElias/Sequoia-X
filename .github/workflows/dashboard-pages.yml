@@ -1,7 +1,11 @@
-name: Deploy public dashboard (no private portfolio data)
+name: Publish simulation dashboard
 
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: [Sequoia daily research and weekly paper review]
+    types: [completed]
+    branches: [master]
 
 permissions:
   contents: read
@@ -14,17 +18,40 @@ concurrency:
 
 jobs:
   deploy:
+    if: vars.SEQUOIA_DASHBOARD_PUBLIC == 'true' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: master
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Build public page without sample or private data
-        run: python -m sequoia_x.reporting.dashboard --public-empty --output _site
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra github --python 3.12
+      - name: Export approved simulation fields from encrypted state
+        env:
+          SEQUOIA_STATE_KEY: ${{ secrets.SEQUOIA_STATE_KEY }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import os
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from sequoia_x.reporting.github_state import GitHubState
+          from sequoia_x.reporting.dashboard import export_dashboard
+
+          with TemporaryDirectory() as directory:
+              root = Path(directory)
+              state = GitHubState(Path.cwd(), root, os.environ['SEQUOIA_STATE_KEY'].encode())
+              state.restore()
+              export_dashboard(root, Path('_site'), public_data=True)
+          assert {p.name for p in Path('_site').iterdir()} == {'index.html', 'dashboard.json', '.nojekyll'}
+          PY
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

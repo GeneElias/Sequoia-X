@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import sqlite3
+import pytest
 
 from sequoia_x.reporting.dashboard import dataset, export_dashboard
 from sequoia_x.reporting.paper import PaperBook
@@ -72,9 +73,35 @@ def test_export_does_not_mutate_account_and_keeps_currencies_separate(tmp_path):
     assert data["markets"]["US"]["history"][0]["return"] is None
 
 
-def test_public_deployment_workflow_cannot_read_or_publish_real_portfolio():
+def test_public_data_export_keeps_simulation_values_and_excludes_secrets(tmp_path):
+    fixture_report(tmp_path)
+    book = PaperBook(tmp_path / "_state/paper.sqlite")
+    with book.connect() as c:
+        c.execute("INSERT INTO snapshots VALUES ('US','2026-10-23','1100','1000','0','[]',1)")
+    (tmp_path / '.env').write_text('SEQUOIA_STATE_KEY=SHOULD_NOT_EXPORT')
+    path = export_dashboard(tmp_path, tmp_path / 'published', public_data=True)
+    data = json.loads(path.with_name('dashboard.json').read_text())
+    assert data['audience'] == 'published'
+    assert data['markets']['US']['history'][0]['pnl'] == 100
+    assert data['markets']['US']['observations'][0]['symbol'] == 'MSFT'
+    assert 'SHOULD_NOT_EXPORT' not in path.read_text()
+    assert {p.name for p in path.parent.iterdir()} == {'index.html', 'dashboard.json', '.nojekyll'}
+
+
+def test_public_data_export_rejects_missing_ledger_and_conflicting_modes(tmp_path):
+    with pytest.raises(ValueError, match='缺少模拟账本快照'):
+        export_dashboard(tmp_path, tmp_path / 'published', public_data=True)
+    with pytest.raises(ValueError, match='不能同时启用'):
+        export_dashboard(tmp_path, tmp_path / 'published', public=True, public_data=True)
+    assert not (tmp_path / 'published').exists()
+
+
+def test_public_deployment_requires_authorization_and_limits_uploaded_files():
     assert not Path('.github/workflows/dashboard-demo.yml').exists()
     text = Path('.github/workflows/dashboard-pages.yml').read_text()
-    assert '--public-empty --output _site' in text
-    assert 'workflow_dispatch' in text and 'schedule:' not in text
-    assert 'FEISHU' not in text and 'paper.sqlite' not in text
+    assert "vars.SEQUOIA_DASHBOARD_PUBLIC == 'true'" in text
+    assert 'workflow_run:' in text and 'conclusion == \'success\'' in text
+    assert 'state.restore()' in text and 'state.save(' not in text
+    assert "export_dashboard(root, Path('_site'), public_data=True)" in text
+    assert "{'index.html', 'dashboard.json', '.nojekyll'}" in text
+    assert 'FEISHU' not in text and 'path: _site' in text

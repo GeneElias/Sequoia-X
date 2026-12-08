@@ -107,9 +107,15 @@ def dataset(root: Path, portfolio="strict_value", include_portfolios=True) -> di
     return data
 
 
-def export_dashboard(root: Path, output: Path, public: bool = False) -> Path:
-    # Public pages never read a private root, including one containing valid reports.
+def export_dashboard(root: Path, output: Path, public: bool = False, public_data: bool = False) -> Path:
+    if public and public_data:
+        raise ValueError("公开空页面与公开模拟数据模式不能同时启用")
+    # Empty public mode never reads the report root.
     data = empty_dataset(public=True) if public else dataset(root)
+    if public_data:
+        if not any(m["history"] for m in data["markets"].values()):
+            raise ValueError("缺少模拟账本快照，停止发布空数据")
+        data["audience"] = "published"
     if public:
         data["portfolios"] = {key: {"label": label, "markets": deepcopy(data["markets"])}
                               for key, label in (("strict_value", "严格价值组合"), ("technical", "量价实验组合"))}
@@ -121,7 +127,7 @@ def export_dashboard(root: Path, output: Path, public: bool = False) -> Path:
     html = (template.replace("__CSS__", (ASSETS / "dashboard.css").read_text())
             .replace("__JS__", (ASSETS / "dashboard.js").read_text()).replace("__DATA__", escaped))
     output.mkdir(parents=True, exist_ok=True)
-    # Local/private artifacts are ignored. Export is not deployment or permission to publish.
+    # Deployment uploads only these three generated site files.
     (output / "dashboard.json").write_text(encoded)
     temp = output / "index.html.tmp"
     temp.write_text(html)
@@ -134,10 +140,12 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="生成离线交互看板，默认私密本地数据；不自动公开发布")
     parser.add_argument("--root", type=Path, default=Path("reports"))
     parser.add_argument("--output", type=Path, default=Path("reports/dashboard"))
-    parser.add_argument("--public-empty", action="store_true", help="生成无数据公开页面；不读取真实报告/账本，不生成示例")
+    visibility = parser.add_mutually_exclusive_group()
+    visibility.add_argument("--public-empty", action="store_true", help="生成无数据公开页面")
+    visibility.add_argument("--public-data", action="store_true", help="导出已授权公开的模拟持仓、成交和收益")
     args = parser.parse_args(argv)
-    path = export_dashboard(args.root, args.output, args.public_empty)
-    print(f"看板已生成：{path}（{'公开空状态' if args.public_empty else '本地私密数据，未公开发布'}）")
+    path = export_dashboard(args.root, args.output, args.public_empty, args.public_data)
+    print(f"看板已生成：{path}")
     return 0
 
 

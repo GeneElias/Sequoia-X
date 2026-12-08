@@ -2,6 +2,8 @@
 (() => {
   const DATA = JSON.parse(document.getElementById("dashboard-data").textContent);
   let portfolio = "strict_value", market = "A", sortKey = "rps", descending = true;
+  const hasFills = key => Object.values(DATA.portfolios?.[key]?.markets || {}).some(m => m.fill_count > 0);
+  if (!hasFills("strict_value") && hasFills("technical")) portfolio = "technical";
   const markets = () => DATA.portfolios?.[portfolio]?.markets || DATA.markets;
   const $ = id => document.getElementById(id);
   const num = x => x === null || x === undefined || x === "" || !Number.isFinite(Number(x)) ? null : Number(x);
@@ -94,7 +96,8 @@
   document.querySelectorAll("[data-sort]").forEach(b=>b.addEventListener("click",()=>{descending=b.dataset.sort===sortKey?!descending:true;sortKey=b.dataset.sort;renderSignals(markets()[market]);}));
   document.querySelectorAll("nav a").forEach(a=>a.addEventListener("click",()=>{document.querySelectorAll("nav a").forEach(x=>x.classList.toggle("active",x===a));}));
   $("download").addEventListener("click",()=>{const blob=new Blob([JSON.stringify({generated_at:DATA.generated_at,audience:DATA.audience,portfolio,market,...markets()[market]},null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=el("a");a.href=url;a.download=`sequoia-${market}-${markets()[market].as_of||"snapshot"}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
-  set("mode",DATA.audience==="public"?"公开看板":"本地快照");
+  $("portfolio").value = portfolio;
+  set("mode",DATA.audience==="published"?"公开模拟组合":DATA.audience==="public"?"公开看板":"本地快照");
   set("updated","生成于 "+new Date(DATA.generated_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}));
   set("basis",DATA.basis);
   const hb=DATA.scheduler.heartbeat;

@@ -40,7 +40,7 @@ uv sync --frozen --extra reports --extra dev
 .venv/bin/python -m sequoia_x.reporting.dashboard
 ```
 
-生成可离线打开的 `reports/dashboard/index.html`，包含两市观察池、收益轨迹、持仓、订单与每周复盘。默认真实数据只在本地；GitHub Pages公开页面不含虚构示例，未授权公开的真实数据保持私有。平台比较、权限边界与发布步骤见 [看板说明](docs/dashboard.md)。
+生成可离线打开的 `reports/dashboard/index.html`，包含两市观察池、收益轨迹、持仓、订单与每周复盘。GitHub Pages 经授权公开模拟组合数据，并在研究任务完成后自动更新。数据范围与发布步骤见 [看板说明](docs/dashboard.md)。
 
 ### GitHub Actions 后台部署
 
