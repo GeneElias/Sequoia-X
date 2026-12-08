@@ -153,7 +153,7 @@ class Simulation:
                       latest_session(market, now) >= config["technical_first_signal"][market]]
             for market in active:
                 book.settle(market, latest_session(market, now), self.provider)
-            review = book.weekly(week_end)
+            review = book.weekly(week_end, provider=self.provider)
             review["portfolio"] = identity
             review["cost_policy"] = {"slippage_bps": str(book.slippage * 10000), "fee_per_order": str(book.fee)}
             if identity == "technical":

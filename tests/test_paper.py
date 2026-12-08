@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from decimal import Decimal
+import json
 from unittest.mock import Mock
 
 import pandas as pd
@@ -154,6 +155,102 @@ def test_weekly_requires_prior_week_baseline_for_existing_holdings(tmp_path, mon
     provider.trading_history.return_value = quote("2026-11-06")
     book.settle("US", "2026-11-06", provider)
     assert not book.weekly("2026-11-06")["markets"][1]["complete"]
+
+
+def test_weekly_repairs_past_marks_without_changing_live_book(tmp_path, monkeypatch):
+    book = PaperBook(tmp_path / "paper.db")
+    register(book, monkeypatch)
+    provider = Mock()
+    provider.trading_history.return_value = quote()
+    book.settle("US", "2026-10-26", provider)
+    provider.trading_history.side_effect = ValueError("outage")
+    book.settle("US", "2026-10-30", provider)
+    provider.trading_history.side_effect = None
+    register(book, monkeypatch, day="2026-10-30")
+    provider.trading_history.return_value = quote("2026-11-02", price=52.5, split=2)
+    book.settle("US", "2026-11-02", provider)
+    register(book, monkeypatch, day="2026-11-02")
+    with book.connect() as c:
+        before = {table: [tuple(row) for row in c.execute(f"SELECT * FROM {table}")]
+                  for table in ("orders", "fills", "positions")}
+        latest = tuple(c.execute("SELECT * FROM snapshots WHERE market='US' AND day='2026-11-02'").fetchone())
+    provider.trading_history.return_value = quote("2026-10-30")
+    review = book.weekly("2026-10-30", provider=provider)["markets"][1]
+    assert review["complete"] and Decimal(review["equity"]) == Decimal("10500")
+    assert Decimal(review["contributed"]) == Decimal("10005")
+    assert Decimal(review["weekly_pnl"]) == Decimal("495")
+    with book.connect() as c:
+        for table, rows in before.items():
+            assert [tuple(row) for row in c.execute(f"SELECT * FROM {table}")] == rows
+        assert tuple(c.execute("SELECT * FROM snapshots WHERE market='US' AND day='2026-11-02'").fetchone()) == latest
+    provider.trading_history.reset_mock()
+    book.weekly("2026-10-30", provider=provider)
+    provider.trading_history.assert_not_called()
+
+
+def test_historical_mark_applies_splits_only_to_earlier_fills(tmp_path):
+    book = PaperBook(tmp_path / "paper.db")
+    with book.connect() as c:
+        for day in ["2026-10-26", "2026-10-27", "2026-11-02"]:
+            c.execute("INSERT INTO fills VALUES (?,?,?,?,?,?,?,?,?)",
+                      ("US", "MSFT", day, day, "100", "100", "1", "10001", "fixture"))
+    h = quote("2026-10-30", price=52.5)
+    h.frame.loc["2026-10-27"] = h.frame.loc["2026-10-30"]
+    h.frame.loc["2026-10-27", "stock_splits"] = 2
+    h.frame = h.frame.sort_index()
+    provider = Mock(trading_history=Mock(return_value=h))
+    book.repair_snapshot("US", "2026-10-30", provider)
+    with book.connect() as c:
+        snapshot = c.execute("SELECT * FROM snapshots WHERE market='US'").fetchone()
+        assert Decimal(snapshot["equity"]) == Decimal("15750")
+        assert Decimal(snapshot["contributed"]) == Decimal("20002")
+        assert Decimal(snapshot["fees"]) == Decimal("2")
+        assert json.loads(snapshot["details"])[0]["quantity"] == "300"
+
+
+@pytest.mark.parametrize("failure", ["network", "coverage", "stale", "nonfinite"])
+def test_historical_mark_stays_incomplete_until_prices_are_valid(tmp_path, monkeypatch, failure):
+    book = PaperBook(tmp_path / "paper.db")
+    register(book, monkeypatch)
+    provider = Mock(trading_history=Mock(return_value=quote()))
+    book.settle("US", "2026-10-26", provider)
+    h = quote("2026-10-30")
+    if failure == "network":
+        provider.trading_history.side_effect = ValueError("outage")
+    elif failure == "coverage":
+        h.frame = h.frame.iloc[-1:]
+    elif failure == "stale":
+        h = quote("2026-10-29")
+    else:
+        h.frame.loc["2026-10-30", "raw_close"] = float("nan")
+    provider.trading_history.return_value = h
+    book.repair_snapshot("US", "2026-10-30", provider)
+    with book.connect() as c:
+        row = c.execute("SELECT complete,equity FROM snapshots WHERE day='2026-10-30'").fetchone()
+        assert tuple(row) == (0, None)
+    provider.trading_history.side_effect = None
+    provider.trading_history.return_value = quote("2026-10-30")
+    book.repair_snapshot("US", "2026-10-30", provider)
+    assert book.weekly("2026-10-30")["markets"][1]["complete"]
+
+
+def test_historical_mark_rejects_concurrent_fill_changes(tmp_path, monkeypatch):
+    book = PaperBook(tmp_path / "paper.db")
+    register(book, monkeypatch)
+    provider = Mock(trading_history=Mock(return_value=quote()))
+    book.settle("US", "2026-10-26", provider)
+
+    def changed_fills(*args):
+        with book.connect() as c:
+            c.execute("INSERT INTO fills VALUES (?,?,?,?,?,?,?,?,?)",
+                      ("US", "MSFT", "2026-10-26", "2026-10-27", "100", "100", "0", "10000", "fixture"))
+        return quote("2026-10-30")
+
+    provider.trading_history.side_effect = changed_fills
+    with pytest.raises(RuntimeError, match="成交记录已变化"):
+        book.repair_snapshot("US", "2026-10-30", provider)
+    with book.connect() as c:
+        assert c.execute("SELECT COUNT(*) FROM snapshots WHERE day='2026-10-30'").fetchone()[0] == 0
 
 
 def test_fee_policy_is_fixed_per_ledger(tmp_path):

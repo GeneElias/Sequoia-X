@@ -237,7 +237,61 @@ class PaperBook:
         return {"market": market, "as_of": as_of, "complete": complete, "equity": str(equity) if complete else None,
                 "contributed": str(contributed), "fees": str(fees), "orders": states, "errors": errors}
 
-    def weekly(self, week_end: str) -> dict:
+    def repair_snapshot(self, market: str, as_of: str, provider) -> None:
+        """Revalue recorded fills at a past close without replaying trades."""
+        query = "SELECT * FROM fills WHERE market=? AND day<=? ORDER BY day,symbol,signal_date"
+        with self.connect() as c:
+            existing = c.execute("SELECT complete FROM snapshots WHERE market=? AND day=?", (market, as_of)).fetchone()
+            if existing and existing[0]:
+                return
+            fills = c.execute(query, (market, as_of)).fetchall()
+        by_symbol = {}
+        for fill in fills:
+            by_symbol.setdefault(fill["symbol"], []).append(fill)
+        details, equity = [], Decimal(0)
+        complete = True
+        for symbol, purchases in sorted(by_symbol.items()):
+            try:
+                h = provider.trading_history(symbol, market, as_of)
+                frame = h.frame
+                if frame.index[-1] != as_of or frame.index[0] > purchases[0]["day"]:
+                    raise ValueError("历史价格或拆股事件覆盖不足")
+                mark = number(frame.loc[as_of, "raw_close"])
+                if mark <= 0:
+                    raise ValueError("历史收盘价无效")
+                splits = frame["stock_splits"].map(number)
+                if any(ratio < 0 for ratio in splits):
+                    raise ValueError("拆股事件无效")
+                quantity = Decimal(0)
+                for fill in purchases:
+                    shares = number(fill["quantity"])
+                    for ratio in splits.loc[splits.index > fill["day"]]:
+                        if ratio > 0:
+                            shares *= ratio
+                    quantity += shares
+                cost = sum((number(fill["cost"]) for fill in purchases), Decimal(0))
+                value = quantity * mark
+                equity += value
+                details.append({"symbol": symbol, "quantity": str(quantity), "price": str(mark),
+                                "value": str(value), "cost": str(cost), "pnl": str(value - cost)})
+            except Exception as exc:
+                complete = False
+                details.append({"symbol": symbol, "status": "价格待核验", "error": type(exc).__name__})
+        contributed = sum((number(fill["cost"]) for fill in fills), Decimal(0))
+        fees = sum((number(fill["fee"]) for fill in fills), Decimal(0))
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            existing = c.execute("SELECT complete FROM snapshots WHERE market=? AND day=?", (market, as_of)).fetchone()
+            if existing and existing[0]:
+                return
+            current = c.execute(query, (market, as_of)).fetchall()
+            if current != fills:
+                raise RuntimeError("成交记录已变化，请重新补齐历史估值")
+            c.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?,?,?,?)",
+                      (market, as_of, str(equity) if complete else None, str(contributed), str(fees),
+                       json.dumps(details, ensure_ascii=False), int(complete)))
+
+    def weekly(self, week_end: str, provider=None) -> dict:
         end = date.fromisoformat(week_end)
         monday = end - timedelta(days=end.weekday())
         previous_monday = monday - timedelta(days=7)
@@ -249,6 +303,10 @@ class PaperBook:
                 prior = sessions(market, str(previous_monday), str(monday - timedelta(days=1)))
                 day = days[-1] if days else (prior[-1] if prior else None)
                 baseline_day = prior[-1] if prior else None
+                if provider is not None:
+                    for snapshot_day in (baseline_day, day):
+                        if snapshot_day is not None:
+                            self.repair_snapshot(market, snapshot_day, provider)
                 latest = c.execute("SELECT * FROM snapshots WHERE market=? AND day=?", (market, day)).fetchone()
                 baseline = c.execute("SELECT * FROM snapshots WHERE market=? AND day=?", (market, baseline_day)).fetchone()
                 item = {"market": market, "currency": currency, "as_of": day, "complete": False}
