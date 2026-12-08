@@ -89,7 +89,7 @@ def prepare_cards(artifact, now, deadline, recovered=False, incomplete=False):
     return lag
 
 
-def execute(state, task, now=None):
+def execute(state, task, now=None, retry_now=False):
     """Retry unhealthy data with backoff; preserve exact in-flight card hashes."""
     controlled_clock = now is not None
     now = now or datetime.now(timezone.utc)
@@ -125,7 +125,7 @@ def execute(state, task, now=None):
     notice_sent = bool(record.get("bad_notice_sent")) or bool(sent and complete is False)
     if record.get("phase") == "awaiting_data":
         next_retry = record.get("next_retry_at")
-        if next_retry and now < datetime.fromisoformat(next_retry):
+        if not retry_now and next_retry and now < datetime.fromisoformat(next_retry):
             return {"task": task, "state": "retry_scheduled", "next_retry_at": next_retry}
     # In-flight cards must be resolved first. Only confirmed old bad reports or
     # unsent recheck previews may be regenerated; pending/unknown are never bypassed.
@@ -226,6 +226,7 @@ def main(argv=None):
         "--task", choices=["selftest", "validate", "daily_A", "daily_US", "weekly", "due"]
     )
     parser.add_argument("--root", type=Path, default=Path("reports"))
+    parser.add_argument("--retry-now", action="store_true", help="立即重试待取数任务，保留发送回执与完成状态")
     args = parser.parse_args(argv)
     task = args.task or TASKS.get(os.environ.get("SEQUOIA_CRON", ""))
     state = None
@@ -269,7 +270,7 @@ def main(argv=None):
         ):
             for item in tasks:
                 try:
-                    results.append(execute(state, item))
+                    results.append(execute(state, item, retry_now=args.retry_now))
                 except DeliveryError:
                     # An unresolved US delivery must not block the A-share/weekly job.
                     state.save()

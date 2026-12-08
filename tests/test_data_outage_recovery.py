@@ -24,7 +24,8 @@ NOW = datetime(2026, 10, 31, 1, 30, tzinfo=timezone.utc)
     (DeliveryError("unknown delivery"), 1),
     (ValueError("generation failed"), 1),
 ])
-def test_runner_exit_status_distinguishes_retry_from_failure(tmp_path, monkeypatch, capsys, outcome, expected):
+@pytest.mark.parametrize("retry_now", [False, True])
+def test_runner_exit_status_distinguishes_retry_from_failure(tmp_path, monkeypatch, capsys, outcome, expected, retry_now):
     from sequoia_x.reporting import github_runner
 
     state = Mock(root=tmp_path, restored=True)
@@ -33,7 +34,11 @@ def test_runner_exit_status_distinguishes_retry_from_failure(tmp_path, monkeypat
     monkeypatch.setattr(github_runner, "ensure_portfolios", Mock())
     execute = Mock(side_effect=outcome) if isinstance(outcome, Exception) else Mock(return_value=outcome)
     monkeypatch.setattr(github_runner, "execute", execute)
-    assert github_runner.main(["--task", "daily_A", "--root", str(tmp_path)]) == expected
+    args = ["--task", "daily_A", "--root", str(tmp_path)]
+    if retry_now:
+        args.append("--retry-now")
+    assert github_runner.main(args) == expected
+    execute.assert_called_once_with(state, "daily_A", retry_now=retry_now)
     output = capsys.readouterr()
     if expected == 0:
         assert json.loads(output.out)["tasks"] == [outcome]
@@ -103,6 +108,18 @@ def test_first_failure_alert_once_then_exponential_backoff(tmp_path, monkeypatch
     assert post.call_count == 2
 
 
+def test_immediate_retry_checks_data_without_resending_anomaly(tmp_path, monkeypatch):
+    state, sim, post, _ = setup(tmp_path, monkeypatch, [False, False, True])
+    assert execute(state, "daily_US", NOW)["state"] == "awaiting_data"
+    assert execute(state, "daily_US", NOW + timedelta(minutes=1))["state"] == "retry_scheduled"
+    assert execute(state, "daily_US", NOW + timedelta(minutes=1), retry_now=True)["state"] == "awaiting_data"
+    assert sim.daily.call_count == 2 and post.call_count == 1
+    assert execute(state, "daily_US", NOW + timedelta(minutes=2), retry_now=True)["state"] == "persisted_encrypted"
+    assert post.call_count == 2
+    assert execute(state, "daily_US", NOW + timedelta(minutes=3), retry_now=True)["state"] == "already_completed"
+    assert post.call_count == 2 and sim.daily.call_count == 3
+
+
 def test_interrupted_generation_cannot_adopt_stale_sent_cards(tmp_path, monkeypatch):
     state, sim, post, folder = setup(tmp_path, monkeypatch, ["crash", True], old_bad=True)
     with pytest.raises(RuntimeError):
@@ -125,7 +142,8 @@ def test_missing_prepared_cards_fail_closed(tmp_path, monkeypatch):
     post.assert_not_called()
 
 
-def test_unknown_anomaly_is_not_regenerated_to_bypass_receipt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("retry_now", [False, True])
+def test_unknown_anomaly_is_not_regenerated_to_bypass_receipt(tmp_path, monkeypatch, retry_now):
     state, sim, post, folder = setup(tmp_path, monkeypatch, [])
     (folder / "report.json").write_text(json.dumps({"markets": [{"complete": False}]}))
     (folder / "cards.json").write_text(json.dumps([CARD]))
@@ -136,7 +154,7 @@ def test_unknown_anomaly_is_not_regenerated_to_bypass_receipt(tmp_path, monkeypa
         )
     before = (folder / "cards.json").read_bytes()
     with pytest.raises(DeliveryError):
-        execute(state, "daily_US", NOW)
+        execute(state, "daily_US", NOW, retry_now=retry_now)
     assert (folder / "cards.json").read_bytes() == before
     sim.daily.assert_not_called()
     post.assert_not_called()

@@ -15,6 +15,10 @@ on:
         type: choice
         options: [selftest, validate, daily_A, daily_US, weekly, due]
         default: selftest
+      retry_now:
+        description: 'Retry data immediately while preserving completed tasks and delivery receipts'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -47,6 +51,12 @@ jobs:
           FEISHU_REPORT_WEBHOOK_URL: ${{ secrets.FEISHU_REPORT_WEBHOOK_URL }}
           FEISHU_REPORT_SECRET: ${{ secrets.FEISHU_REPORT_SECRET }}
           SEQUOIA_TASK: ${{ github.event_name == 'schedule' && 'due' || inputs.task || 'selftest' }}
+          SEQUOIA_RETRY_NOW: ${{ github.event_name == 'workflow_dispatch' && inputs.retry_now == true }}
           SEQUOIA_SCHEDULE_PAUSED: ${{ vars.SEQUOIA_ENABLED == 'false' }}
           FEISHU_DASHBOARD_URL: ${{ vars.FEISHU_DASHBOARD_URL || 'https://geneelias.github.io/Sequoia-X/' }}
-        run: .venv/bin/python -m sequoia_x.reporting.github_runner --task "$SEQUOIA_TASK"
+        run: |
+          args=(--task "$SEQUOIA_TASK")
+          if [ "$SEQUOIA_RETRY_NOW" = "true" ]; then
+            args+=(--retry-now)
+          fi
+          .venv/bin/python -m sequoia_x.reporting.github_runner "${args[@]}"
