@@ -281,7 +281,9 @@ def main(argv=None):
                         }
                     )
         print(json.dumps({"tasks": results}, ensure_ascii=False))
-        return 1 if any(r["state"] in {"delivery_blocked", "awaiting_data"} for r in results) else 0
+        # Data outages retain their alert and durable retry schedule. Only an
+        # unresolved delivery is an execution failure requiring Actions mail.
+        return 1 if any(r["state"] == "delivery_blocked" for r in results) else 0
     except Exception as exc:
         if state and state.restored:
             try:

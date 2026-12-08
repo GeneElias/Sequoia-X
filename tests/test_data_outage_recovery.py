@@ -19,6 +19,26 @@ IDENTITY = "daily_US:" + DAY
 NOW = datetime(2026, 10, 31, 1, 30, tzinfo=timezone.utc)
 
 
+@pytest.mark.parametrize("outcome, expected", [
+    ({"task": "daily_A", "state": "awaiting_data", "next_retry_at": "2026-12-08T09:00:00+00:00"}, 0),
+    (DeliveryError("unknown delivery"), 1),
+    (ValueError("generation failed"), 1),
+])
+def test_runner_exit_status_distinguishes_retry_from_failure(tmp_path, monkeypatch, capsys, outcome, expected):
+    from sequoia_x.reporting import github_runner
+
+    state = Mock(root=tmp_path, restored=True)
+    monkeypatch.setenv("SEQUOIA_STATE_KEY", "test-only")
+    monkeypatch.setattr(github_runner, "GitHubState", Mock(return_value=state))
+    monkeypatch.setattr(github_runner, "ensure_portfolios", Mock())
+    execute = Mock(side_effect=outcome) if isinstance(outcome, Exception) else Mock(return_value=outcome)
+    monkeypatch.setattr(github_runner, "execute", execute)
+    assert github_runner.main(["--task", "daily_A", "--root", str(tmp_path)]) == expected
+    output = capsys.readouterr()
+    if expected == 0:
+        assert json.loads(output.out)["tasks"] == [outcome]
+
+
 def setup(tmp_path, monkeypatch, outcomes, old_bad=False):
     monkeypatch.setenv("FEISHU_REPORT_WEBHOOK_URL", URL)
     monkeypatch.delenv("FEISHU_DASHBOARD_URL", raising=False)

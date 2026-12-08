@@ -24,8 +24,23 @@ def sessions(market: str, start: str, end: str) -> list[str]:
 
 
 def next_session(market: str, day: str) -> str:
-    start = date.fromisoformat(day) + timedelta(days=1)
-    return sessions(market, str(start), str(start + timedelta(days=30)))[0]
+    import exchange_calendars as xcals
+
+    signal_day = pd.Timestamp(day)
+    start = signal_day - timedelta(days=30)
+    name = "XNYS" if market == "US" else "XSHG"
+    calendar = xcals.get_calendar(name, start=start, end=signal_day)
+    end = signal_day + timedelta(days=31)
+    # Precomputed holiday calendars have a finite horizon. A December signal
+    # needs the next session, not an unsupported January look-ahead window.
+    bound = calendar.bound_max()
+    if bound is not None:
+        end = min(end, bound)
+    calendar = xcals.get_calendar(name, start=start, end=end)
+    following = calendar.sessions[calendar.sessions > signal_day]
+    if following.empty:
+        raise ValueError("交易日历覆盖不足，需更新节假日数据后才能确定下一交易日")
+    return str(following[0].date())
 
 
 class PaperBook:

@@ -183,6 +183,25 @@ def test_next_session_skips_weekends_and_holidays():
     assert next_session("A", "2026-10-23") == "2026-10-26"
 
 
+@pytest.mark.parametrize("day, expected", [
+    ("2026-12-01", "2026-12-02"),
+    ("2026-12-07", "2026-12-08"),
+    ("2026-12-25", "2026-12-28"),
+    ("2026-12-30", "2026-12-31"),
+])
+def test_next_session_near_calendar_horizon(day, expected):
+    assert next_session("A", day) == expected
+
+
+def test_next_session_beyond_known_holidays_fails_explicitly():
+    import exchange_calendars as xcals
+
+    calendar = xcals.get_calendar("XSHG", start="2026-12-01", end="2026-12-31")
+    last = str(calendar.bound_max().date())
+    with pytest.raises(ValueError, match="交易日历覆盖不足"):
+        next_session("A", last)
+
+
 def test_cloud_copy_cannot_write_after_github_cutover(tmp_path, monkeypatch):
     import json
     from sequoia_x.reporting.simulation import Simulation

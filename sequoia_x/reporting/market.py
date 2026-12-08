@@ -49,7 +49,7 @@ def latest_session(market: str, now: datetime | None = None) -> str:
     day = cutoff.date()
     cal = xcals.get_calendar(
         "XNYS" if market == "US" else "XSHG",
-        start=str(day - timedelta(days=45)), end=str(day + timedelta(days=2)),
+        start=str(day - timedelta(days=45)), end=str(day),
     )
     closed = [s for s in cal.sessions if cal.session_close(s) <= cutoff]
     if not closed:

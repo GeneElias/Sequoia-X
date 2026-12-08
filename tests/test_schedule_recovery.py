@@ -28,6 +28,12 @@ def test_deadlines_holidays_and_overdue_recovery():
     assert task_info("weekly", datetime(2026, 10, 31, 2, tzinfo=timezone.utc))[2] == "2026-10-30"
 
 
+def test_latest_session_does_not_require_future_calendar_year():
+    from sequoia_x.reporting.market import latest_session
+
+    assert latest_session("A", datetime(2026, 12, 30, 10, tzinfo=timezone.utc)) == "2026-12-30"
+
+
 def test_completion_receipts_accept_legacy_button_without_new_message(tmp_path):
     decorated = with_dashboard([CARD], DASH)
     decorated[0]["card"]["elements"][-1]["actions"][0]["text"]["content"] = "打开看板（公开演示）"
